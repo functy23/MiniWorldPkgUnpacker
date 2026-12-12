@@ -172,8 +172,93 @@ def build_v2(path, files):
         f.write(blob)
 
 
+def build_v3(path, files):
+    """files: [(relpath, payload_bytes, kind, target_x_or_none, z)]
+
+    kind is "A" or "B".  target_x_or_none creates a Y == 0 placeholder.
+    """
+    stream = bytearray()
+    a_records = []
+    b_records = []
+    entries = []
+    for rel, payload, kind, target_x, z in files:
+        if target_x is None:
+            x = 16 + len(stream)
+            stream += payload
+            y = len(payload)
+        else:
+            x = target_x
+            y = 0
+        if kind == "A":
+            a_records.append({
+                "md5": hashlib.md5(payload).digest(),
+                "x": x, "y": y, "z": z,
+            })
+            ref = len(a_records) - 1
+        else:
+            b_records.append({"x": x, "y": y, "z": z})
+            ref = 0x80000000 | (len(b_records) - 1)
+        entries.append((rel.encode("utf-8"), ref))
+
+    idx = bytearray()
+    idx += struct.pack("<I", len(a_records))
+    for rec in a_records:
+        idx += rec["md5"]
+        idx += struct.pack("<II", rec["x"], rec["y"])
+        idx += b"\x00" * 16
+        idx += struct.pack("<I", rec["z"])
+    idx += struct.pack("<I", len(b_records))
+    for rec in b_records:
+        idx += struct.pack("<III", rec["x"], rec["y"], rec["z"])
+    idx += struct.pack("<I", len(entries))
+    for raw, ref in entries:
+        idx += struct.pack("<I", len(raw)) + raw
+        idx += b"\x00" * ((4 - (len(raw) % 4)) % 4)
+        idx += struct.pack("<I", ref)
+    idx += struct.pack("<I", 1)
+    idx += struct.pack("<II", len(stream), len(stream))
+
+    idx_off = 16 + len(stream)
+    blob = struct.pack("<I", len(idx)) + lz4.block.compress(bytes(idx), store_size=False)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4I", 0x00029CC2, 17, idx_off, len(blob)))
+        f.write(bytes(stream))
+        f.write(blob)
+
+
+def test_v3_direct_mapping(tmp):
+    print("[2] 国内版 ver 0x29CC2：路径 A 字段直接映射 + 占位记录")
+    real_x = 16
+    files = [
+        ("resources/b.bin", b"B-real", "A", None, 4),
+        ("resources/a.bin", b"A-real", "A", None, 0),
+        ("../script/boot.lua", b"print('boot')", "B", None, 0),
+        ("resources/one.bin", b"", "A", real_x, 4),
+        ("resources/two.bin", b"", "A", real_x, 4),
+    ]
+    pkg = os.path.join(tmp, "v3.pkg")
+    build_v3(pkg, files)
+    out = os.path.join(tmp, "v3_out")
+    rc = U.main_v3(pkg, out)
+    check(rc == 0, "main_v3 正常返回")
+    got = {}
+    for dp, _dn, fs in os.walk(out):
+        for f in fs:
+            p = os.path.join(dp, f)
+            got[os.path.relpath(p, out).replace(os.sep, "/")] = open(p, "rb").read()
+    check(got.get("resources/b.bin") == b"B-real", "不按路径排序时 b.bin 仍正确")
+    check(got.get("resources/a.bin") == b"A-real", "不按路径排序时 a.bin 仍正确")
+    check(got.get("script/boot.lua") == b"print('boot')", "B 记录索引正确")
+    check("resources/one.bin" not in got, "占位路径不落盘")
+    check("resources/two.bin" not in got, "第二条占位路径不落盘")
+    man = json.load(open(os.path.join(out, "_containers", "manifest.json"),
+                         encoding="utf-8"))
+    check(man["summary"]["placeholder_paths"] == 2, "v3 manifest 记录 2 条占位路径")
+    check(man["summary"]["group_ids_verified"] == 1, "v3 占位组 id 校验通过")
+
+
 def test_v2_path_table(tmp):
-    print("[2] 新版 ver 0x130BA：路径表 A 字段在路径 *之后*")
+    print("[3] 新版 ver 0x130BA：路径表 A 字段在路径 *之后*")
     files = [
         ("resources/aa.bin", b"one", False),
         ("resources/bb.bin", b"two!!", False),
@@ -202,7 +287,7 @@ def test_v2_path_table(tmp):
 
 
 def test_sniff_rejects(tmp):
-    print("[3] 内容嗅探：扩展名与魔数不符时计为失败")
+    print("[4] 内容嗅探：扩展名与魔数不符时计为失败")
     bad = os.path.join(tmp, "bad.bin")
     with open(bad, "wb") as f:
         f.write(b"this is not a texture")
@@ -220,6 +305,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="mwpkg_pairing_")
     try:
         test_v1_pairing(tmp)
+        test_v3_direct_mapping(tmp)
         test_v2_path_table(tmp)
         test_sniff_rejects(tmp)
     finally:

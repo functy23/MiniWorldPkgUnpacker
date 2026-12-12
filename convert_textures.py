@@ -102,7 +102,9 @@ def convert(path, rel):
         elif fmt == 5:
             if len(data) < w*h*4: return "short"
             raw = data[:w*h*4]
-            img = Image.frombytes("RGBA", (w, h), bytes(bytearray(raw[i:i+4][::-1] for i in range(0, len(raw), 4))))
+            img = Image.frombytes(
+                "RGBA", (w, h),
+                b"".join(raw[i:i+4][::-1] for i in range(0, len(raw), 4)))
         elif fmt == 63:
             if len(data) < w*h: return "short"
             img = Image.frombytes("L", (w, h), data[:w*h])

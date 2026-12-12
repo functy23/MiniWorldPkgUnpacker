@@ -9,10 +9,12 @@
   4. 路径清洗（../ 与反斜杠）与配对正确性（内容 == 原字节）
 """
 import os
+import json
 import shutil
 import struct
 import sys
 import tempfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -28,6 +30,7 @@ for _s in (sys.stdout, sys.stderr):
 import lz4.block  # noqa: E402
 
 from pkg_intl import open_pkg, is_pkg, safe_relpath  # noqa: E402
+from apk_support import apk_pkg_plan, is_apk  # noqa: E402
 
 FAILURES = []
 
@@ -134,6 +137,34 @@ def test_sanitize():
     check(safe_relpath(b"a/./b") == "a/b", "./ 被清理")
 
 
+def test_apk_plan(tmp):
+    print("[5] APK 内嵌资源包排序")
+    apk = os.path.join(tmp, "game.apk")
+    settings = {
+        "m_FirstPkg": {"pkgFilePath": "first_res.pkg", "priority": 1},
+        "m_PkgLists": [
+            {"pkgFilePath": "common_res.pkg", "priority": 7},
+            {"pkgFilePath": "game_script32.pkg", "priority": 3},
+            {"pkgFilePath": "game_script.pkg", "priority": 3},
+        ],
+    }
+    with zipfile.ZipFile(apk, "w") as z:
+        z.writestr("assets/game_setting.json", json.dumps(settings))
+        for name in ("common_res.pkg", "game_script32.pkg",
+                     "game_script.pkg", "first_res.pkg"):
+            z.writestr("assets/" + name, b"PKG")
+    check(is_apk(apk), "is_apk 识别带 assets/*.pkg 的 APK")
+    check(apk_pkg_plan(apk) == [
+        "assets/first_res.pkg",
+        "assets/game_script.pkg",
+        "assets/common_res.pkg",
+    ], "APK 包按优先级排序，并跳过重复的 game_script32")
+    plain = os.path.join(tmp, "plain.zip")
+    with zipfile.ZipFile(plain, "w") as z:
+        z.writestr("readme.txt", "not an apk")
+    check(not is_apk(plain), "普通 ZIP 不被识别为游戏 APK")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="mwpkg_smoke_")
     try:
@@ -141,6 +172,7 @@ def main():
         test_variant_b(tmp)
         test_reject(tmp)
         test_sanitize()
+        test_apk_plan(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

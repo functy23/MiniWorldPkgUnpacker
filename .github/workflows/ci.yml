@@ -28,7 +28,7 @@ jobs:
         run: python -m pip install --upgrade pip lz4 pillow
 
       - name: Byte-compile all scripts (syntax check)
-        run: python -m compileall -q pkg_intl.py unpack_pkg_intl.py unpack_common_res.py UnpackAll.py convert_textures.py convert_fmt65.py extract_game_script.py build_name_map.py
+        run: python -m compileall -q pkg_intl.py unpack_pkg_intl.py unpack_common_res.py apk_support.py UnpackAll.py convert_textures.py convert_fmt65.py extract_game_script.py build_name_map.py
 
       - name: Build Crunch decoder (crn2rgba)
         shell: bash

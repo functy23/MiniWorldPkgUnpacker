@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""UnpackAll — 一键解包迷你世界 .pkg 资源包（Windows / Linux / macOS 通用）。
+"""UnpackAll — 一键解包迷你世界 .pkg / .apk 资源包（Windows / Linux / macOS 通用）。
 
-同时支持两种索引格式：
+同时支持三种索引格式：
   国内版 1.58.2（ver 0x00025100）：LZ4 分块数据区 + 路径排序配对
   国际版 1.7.x （ver 0x000130BA）：原始数据区 + 路径自带记录索引
+  国内版 1.61.x（ver 0x00029CC2）：LZ4 分块数据区 + 路径自带 A/B 记录索引
 
 用法:
     python UnpackAll.py 路径/到/common_res.pkg      (Windows)
     python3 UnpackAll.py 路径/到/common_res.pkg     (Linux / macOS)
+    python3 UnpackAll.py 路径/到/游戏.apk            (自动解出全部内嵌 pkg)
 
 全部产物输出到 当前目录/unpack/：
     unpack/resources/...   解包出的全部文件（.ogg/.json/.lua 原生可读）
@@ -18,11 +20,14 @@
 convert_textures.py / convert_fmt65.py / tools/ 处于同一目录（完整仓库克隆）。
 """
 import os
+import json
 import platform
 import struct
 import sys
 import shutil
 import subprocess
+import tempfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(os.getcwd(), "unpack")
@@ -31,6 +36,10 @@ NEEDED = ["convert_textures.py", "convert_fmt65.py"]
 # 已知的索引格式版本号
 VER_DOMESTIC = 0x00025100
 VER_INTL = 0x000130BA
+VER_DOMESTIC_161 = 0x00029CC2
+
+sys.path.insert(0, HERE)
+from apk_support import apk_pkg_plan, extract_member, is_apk  # noqa: E402
 
 # Windows 控制台默认 GBK/cp936，重定向时还会退回 ANSI 代码页，统一按 UTF-8 输出
 for stream in (sys.stdout, sys.stderr):
@@ -220,7 +229,68 @@ def pkg_version(path):
 
 
 def is_pkg(path):
-    return pkg_version(path) in (VER_DOMESTIC, VER_INTL)
+    return pkg_version(path) in (VER_DOMESTIC, VER_INTL, VER_DOMESTIC_161)
+
+
+def pkg_plan_for_version(ver):
+    if ver == VER_INTL:
+        return "unpack_pkg_intl.py", "国际版（ver 0x130BA）"
+    if ver == VER_DOMESTIC:
+        return "unpack_common_res.py", "国内版（ver 0x25100）"
+    if ver == VER_DOMESTIC_161:
+        return "unpack_common_res.py", "国内版 1.61（ver 0x29CC2）"
+    return None, None
+
+
+def unpack_one(pkg, report_dir=None, display_name=None, report_stem=None):
+    ver = pkg_version(pkg)
+    unpacker, flavor = pkg_plan_for_version(ver)
+    if unpacker is None:
+        die(f"不支持的 pkg 索引版本 0x{ver:06X}:\n  {pkg}")
+    if not os.path.isfile(os.path.join(HERE, unpacker)):
+        die(f"缺少辅助脚本 {unpacker} —— 请使用完整仓库克隆")
+    print(f"pkg : {display_name or pkg}")
+    print(f"格式: {flavor}")
+    run([sys.executable, os.path.join(HERE, unpacker), pkg, OUT])
+    report = os.path.join(OUT, "_unpack_report.json")
+    if report_dir and os.path.isfile(report):
+        os.makedirs(report_dir, exist_ok=True)
+        name = (report_stem or os.path.splitext(os.path.basename(pkg))[0]) + ".json"
+        shutil.copyfile(report, os.path.join(report_dir, name))
+
+
+def unpack_apk(apk):
+    """Extract every supported assets/*.pkg and merge them into OUT."""
+    print(f"APK : {apk}")
+    plan = apk_pkg_plan(apk)
+    if not plan:
+        die("APK 里没有 assets/*.pkg 资源包")
+    print("待解包资源包（按加载优先级）:")
+    for member in plan:
+        print("  " + member)
+
+    report_dir = os.path.join(OUT, "_unpack_reports")
+    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(report_dir, exist_ok=True)
+    processed = []
+    with tempfile.TemporaryDirectory(prefix=".mwpkg-apk-", dir=os.getcwd()) as tmp:
+        with zipfile.ZipFile(apk) as zf:
+            for member in plan:
+                local_pkg = extract_member(zf, member, tmp)
+                ver = pkg_version(local_pkg)
+                if ver not in (VER_DOMESTIC, VER_INTL, VER_DOMESTIC_161):
+                    print("跳过未知格式资源包: %s (ver=%s)" %
+                          (member, "?" if ver is None else "0x%06X" % ver))
+                    continue
+                base = os.path.splitext(os.path.basename(member))[0]
+                unpack_one(local_pkg, report_dir, display_name=member, report_stem=base)
+                processed.append(member)
+    if not processed:
+        die("APK 中没有可解包的资源包")
+    with open(os.path.join(OUT, "_unpack_report.json"), "w", encoding="utf-8") as f:
+        json.dump({"apk": apk, "packages": processed,
+                   "reports": "_unpack_reports/"},
+                  f, ensure_ascii=False, indent=1)
 
 
 def main():
@@ -230,6 +300,26 @@ def main():
     check_deps()
 
     pkg = os.path.abspath(sys.argv[1])
+    if is_apk(pkg):
+        for f in NEEDED:
+            if not os.path.isfile(os.path.join(HERE, f)):
+                die(f"缺少辅助脚本 {f} —— 请使用完整仓库克隆，所有文件需在同一目录")
+        os.makedirs(OUT, exist_ok=True)
+        print(f"输出: {OUT}")
+        unpack_apk(pkg)
+        print("\n== 纹理转换 ==")
+        run([sys.executable, os.path.join(HERE, "convert_textures.py"), OUT, OUT])
+        tool = build_tool()
+        run([sys.executable, os.path.join(HERE, "convert_fmt65.py"), OUT, OUT, tool])
+        total = pngs = 0
+        for dp, _, fs in os.walk(OUT):
+            for f in fs:
+                total += 1
+                if f.endswith(".png"):
+                    pngs += 1
+        print(f"\n完成！共 {total} 个文件（其中 {pngs} 张 PNG）→ {OUT}")
+        return
+
     # 常见误操作 2：传入目录 —— 自动定位其中最大的有效 pkg
     if os.path.isdir(pkg):
         cands = [os.path.join(dp, f)
@@ -255,25 +345,18 @@ def main():
         if not os.path.isfile(os.path.join(HERE, f)):
             die(f"缺少辅助脚本 {f} —— 请使用完整仓库克隆，所有文件需在同一目录")
 
-    if ver == VER_INTL:
-        unpacker = "unpack_pkg_intl.py"
-        flavor = "国际版（ver 0x130BA）"
-    elif ver == VER_DOMESTIC:
-        unpacker = "unpack_common_res.py"
-        flavor = "国内版（ver 0x25100）"
-    else:
+    unpacker, flavor = pkg_plan_for_version(ver)
+    if unpacker is None:
         die(f"不支持的 pkg 索引版本 0x{ver:06X}:\n  {pkg}")
     if not os.path.isfile(os.path.join(HERE, unpacker)):
         die(f"缺少辅助脚本 {unpacker} —— 请使用完整仓库克隆")
 
-    print(f"pkg : {pkg}")
-    print(f"格式: {flavor}")
     print(f"输出: {OUT}")
     os.makedirs(OUT, exist_ok=True)
 
     # 1. 解包容器
     print("\n== 步骤 1/4：解包容器 ==")
-    run([sys.executable, os.path.join(HERE, unpacker), pkg, OUT])
+    unpack_one(pkg)
 
     # 2. ASTC / RGB 纹理 → PNG（原地覆盖）
     print("\n== 步骤 2/4：转换 ASTC/RGB 纹理 ==")
