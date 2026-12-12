@@ -30,12 +30,13 @@
 了该容器格式与全部纹理编码，可把整棵资源树还原成普通文件，并把
 **21,000+ 张纹理解码为标准 PNG**。
 
-支持两个版本分支，**按头部版本号自动识别**：
+支持三个版本分支，**按头部版本号自动识别**：
 
 | 分支 | 索引版本 | 结构 | 纹理还原 |
 |---|---|---|---|
 | 国内版 1.58.2 | `0x00025100` | LZ4 分块数据区 + 路径排序配对 | 21,303 张 PNG |
 | **国际版 1.7.x（CREATA）** | `0x000130BA` | 原始数据区 + 路径自带记录索引 | 13,871 张 PNG |
+| **国内版 1.61.x（APK）** | `0x00029CC2` | LZ4 分块数据区 + 路径自带 A/B 记录索引 | 26,900 张 PNG（1.61.0 样本） |
 
 **支持 Windows / Linux / macOS**（Python 3.8+）。**无需 C++ 编译器**——
 Windows 与 Linux 直接用仓库 [`tools/`](../tools) 里自带的预编译 Crunch 解码器。
@@ -46,11 +47,13 @@ Windows 与 Linux 直接用仓库 [`tools/`](../tools) 里自带的预编译 Cru
 ## 仓库结构
 
 - [`UnpackAll.py`](../UnpackAll.py) — **一键脚本**：自动识别版本，解包 + 全部纹理
-  转 PNG，输出到 `unpack/`
+  转 PNG，输出到 `unpack/`；也可直接传入 APK，按加载优先级合并全部内嵌 pkg
+- [`apk_support.py`](../apk_support.py) — APK 包发现、`game_setting.json` 优先级
+  排序与安全提取
 - [`unpack_pkg_intl.py`](../unpack_pkg_intl.py) + [`pkg_intl.py`](../pkg_intl.py) —
   **国际版**（1.7.x）解包器与索引解析库
-- [`unpack_common_res.py`](../unpack_common_res.py) — **国内版**（1.58.2）解包器：
-  解析容器、LZ4 分块流、文件索引与路径表
+- [`unpack_common_res.py`](../unpack_common_res.py) — **国内版** 1.58.2 / 1.61.x
+  解包器：解析容器、LZ4 分块流、文件索引与路径表
 - [`convert_textures.py`](../convert_textures.py) — ASTC / RGB 系纹理 → PNG
 - [`convert_fmt65.py`](../convert_fmt65.py) + [`tools/crn2rgba.cpp`](../tools/crn2rgba.cpp) —
   Crunch (CRN) / ETC2A 纹理 → PNG，使用 `tools/` 内自带解码器
@@ -80,6 +83,10 @@ pip install lz4 pillow astc_encoder_py
 
 python UnpackAll.py "路径/到/common_res.pkg"        # Windows
 python3 UnpackAll.py "路径/到/common_res.pkg"       # Linux / macOS
+
+# 也可以直接传完整 APK：自动提取并合并全部 assets/*.pkg；
+# 有 64 位 game_script.pkg 时会跳过重复的 game_script32.pkg
+python3 UnpackAll.py "路径/到/迷你世界.apk"
 ```
 
 一条命令完成：**按头部版本号自动选择解包器** → 解包 → 全部纹理转 PNG
@@ -107,6 +114,9 @@ pip install lz4 pillow astc_encoder_py
 # 1. 解包容器
 #    国内版 1.58.2（约 3-5 分钟，产物约 2.6 GB）
 python3 unpack_common_res.py "迷你世界_1.58.2/assets/common_res.pkg" common_res_unpacked
+
+#    国内版 1.61.x（ver 0x29CC2，同一个解包器自动识别）
+python3 unpack_common_res.py "miniworld/assets/common_res.pkg" common_res_unpacked
 
 #    国际版 1.7.x（667 MB 包约 5 秒，产物约 870 MB）
 python3 unpack_pkg_intl.py "Mini+World_+CREATA_1.7.15_APKPure/assets/common_res.pkg" unpack
@@ -163,8 +173,14 @@ python3 tests/test_linux_binary.py # 预编译解码器 vs 现场编译
   `first_res.pkg` / `game_language.pkg`（**全部 8 个包均实测解析通过**）。
   `remote_res.pkg` 结构可解，但其记录 `X` 恒为 16、内容不在包内（服务器按需
   下发），提取出来的是同一段占位数据。
-- **两个版本不能混用脚本**：国内版走 `unpack_common_res.py`，国际版走
-  `unpack_pkg_intl.py`（`UnpackAll.py` 会自动判断版本号分派）。
+- **支持的 pkg（国内版 1.61.x / `0x00029CC2`）**：新路径表为
+  `[L][path][pad][A]`，A 是直接记录索引（bit31 选 B 记录）。1.61.0 样本 APK
+  的 6 个有效包全部解析通过：`first_res`、`material_ogles2`、`game_script`、
+  `material_ogles3`、`core_res`、`common_res`；APK 模式会跳过重复的 32 位
+  `game_script32.pkg`。
+- **三个版本不能混用脚本**：国内版 1.58.2 与 1.61.x 共用
+  `unpack_common_res.py`（按版本选择索引解析器），国际版走
+  `unpack_pkg_intl.py`；`UnpackAll.py` 会自动判断版本号分派。
 
 ## 格式逆向摘要
 
@@ -216,6 +232,27 @@ python3 tests/test_linux_binary.py # 预编译解码器 vs 现场编译
   `X` 去重后落到 `_containers/`，完整映射（`groups` + `placeholders`，含
   `group_id` 与服务器端 `H1` md5）写在 `_containers/manifest.json`。
 
+### 国内版 1.61.x（ver `0x00029CC2`）
+
+1.61.0 Android APK 使用的新分支；A/B 记录结构与 1.58.2 相同，但路径表和
+分块表变了：
+
+```
+[16B 头]  u32 ver=0x00029CC2 | u32 17 | u32 index_offset | u32 index_size
+[数据区]  LZ4 分块流；记录 X 是流坐标（流内偏移 = X - 16）
+[索引区]  单个 LZ4 块，解压后：
+    u32 N; N × [16B md5][u32 X][u32 Y][16B H2][u32 Z]     # 44B A 记录
+    u32 M; M × [u32 X][u32 Y][u32 Z]                       # 12B B 记录
+    u32 C; C × [u32 L][path][pad4][u32 A]                  # A 在路径之后
+    u32 chunk_count; chunk_count × [u32 usize][u32 zsize]
+```
+
+- 路径后的 `A` 是**直接记录索引**：bit31 清零选 A 记录，置位选 B 记录。
+- A 记录带内容 MD5；B 记录没有 MD5。`Y == 0` 的 A 记录仍是服务器下发占位，
+  按 X 去重写入 `_containers/`。
+- `UnpackAll.py` 接收 APK 时读取 `assets/game_setting.json`，按优先级处理
+  全部内嵌包，并在存在 `game_script.pkg` 时跳过 `game_script32.pkg`。
+
 ### 纹理
 
 格式枚举与 **Unity TextureFormat** 一致（1=Alpha8, 3=RGB24, 4=RGBA32,
@@ -242,12 +279,17 @@ ETC2A→RGBA）。仓库直接附带可执行文件：`crn2rgba_linux_x64` /
 |---|---|---|
 | 纹理 → PNG | 21,303（国内版） | 全部成功（13 个立方体天空图仅提取未拼装） |
 | 纹理 → PNG | 13,871（国际版） | 全部成功（8 个立方体天空图仅提取未拼装） |
+| 纹理 → PNG | 26,900（国内版 1.61.0 APK） | 全部成功；13 个立方体贴图仅提取未拼装 |
 | 音频 `.ogg` | 3,227（国内版）/ 2,719（国际版） | 原生可读 |
 | 配置 `.json` / `.xml` / `.csv` | 1,500+ / 565 | 原生可读 |
 | 启动 Lua 脚本 | 1,346（国内版） | 明文 |
 | 完整性 | — | 每条记录 MD5 全部通过（100%），0 错误 |
 | 内容嗅探 | 47,374（国内版） | 扩展名 ↔ 魔数，0 反例 |
 | 服务器下发资源 | 58,180 条路径 → 3,797 个 blob（国内版） | 内容不在包内，见 `_containers/` |
+
+1.61.0 样本 APK（6 个有效包，跳过 `game_script32`）共解出 162,086 个资源文件、
+26,900 张 PNG；A 记录 MD5 全部通过，common_res 的 61,356 条占位路径按 3,903
+个资源组全部校验通过。
 
 国际版 `common_res.pkg`（667 MB）解包耗时 **4.6 秒**（~132 MB/s）：
 写出 33,283 个文件，MD5 **33,283/33,283** 通过。

@@ -214,6 +214,65 @@ Linux 用 `crn2rgba_linux_{x64,arm64}`（zig 交叉编译的 musl 静态二进�
 - 验证：新编 crn2rgba 与旧二进制输出 byte-identical（5 个样本含 208KB 大图）；
   game_script.pkg 全流程跑通，10,666 文件与 extract_game_script.py 产物一致。
 
+## ★★ 国内版 1.61.x APK（ver `0x00029CC2`，✅ 2026-12-12 本轮完成）
+
+### 支持范围
+
+1.61.0 Android APK（样本 SHA-256
+`4887a52cbe8f8e6ad573f3afd9f29121392179c0ba64ecbc5478ab04a68750da`）
+的 `assets/` 里有 7 个 pkg；有效分支均为 **ver = 0x00029CC2**。本次实测：
+
+| pkg | N（A 记录） | M（B 记录） | 路径 C | 结果 |
+|---|---:|---:|---:|---|
+| first_res.pkg | 75 | 3,472 | 3,430 | ✅ 3,430 文件 |
+| material_ogles2.pkg | 212 | 27,721 | 27,933 | ✅ 27,933 文件 |
+| game_script.pkg | 0 | 11,216 | 11,216 | ✅ 11,216 文件 |
+| material_ogles3.pkg | 212 | 60,990 | 61,202 | ✅ 61,202 文件 |
+| core_res.pkg | 7,701 | 0 | 7,701 | ✅ 7,701 文件，md5 7,701/7,701 |
+| common_res.pkg | 110,614 | 1,346 | 111,960 | ✅ 50,604 文件；61,356 条占位路径 |
+
+`game_script32.pkg` 与 `game_script.pkg` 输出路径相同，APK 模式默认跳过 32 位
+版本；需要单独分析时直接把它当作 pkg 传给 `unpack_common_res.py` 即可。
+
+### 头部与索引
+
+```
+[16B 头]  u32 ver=0x00029CC2 | u32 17 | u32 index_offset | u32 index_size
+[数据区]  连续 LZ4 块；记录 X 是解压流坐标（流内偏移 = X - 16）
+[索引区]  单个 LZ4 块（前 4 字节为解压后大小），解压后：
+    u32 N
+    N × 44B A 记录：[16B 内容md5][u32 X][u32 Y][16B H2][u32 Z]
+    u32 M
+    M × 12B B 记录：[u32 X][u32 Y][u32 Z]
+    u32 C
+    C × [u32 L][path L 字节][补齐到 4][u32 A]       # A 在路径之后
+    u32 chunk_count
+    chunk_count × [u32 usize][u32 zsize]
+```
+
+### 关键规则（真实包验证）
+
+- `A` 是**直接记录索引**：bit31 清零选 A 记录；置位选 B 记录，
+  `index = A & 0x7fffffff`。不能沿用 1.58.2 的“路径排序配对”。
+- A 记录的 `H1` 是内容 MD5；B 记录没有内容 MD5。B 记录不是独立“引导表”，
+  仍然由路径表直接命名。
+- 数据流仍是多个独立 LZ4 块；`X - 16` 定位流内偏移，`Y` 是长度。
+  `zsize == usize` 的块是原始字节，不做 LZ4 解压。
+- `common_res.pkg` 的 61,356 条 `Y == 0` 占位路径按 X 去重为 3,903 个
+  `_containers/` blob；`Z >> 2` 与目标真实记录一致，3,903/3,903 全部通过。
+- 文件路径清洗逻辑与旧版相同：`../script/...` 写到 `unpack/script/...`。
+
+### APK 入口
+
+- `apk_support.py::apk_pkg_plan()` 读取 APK 内 `assets/game_setting.json`，
+  按 `m_FirstPkg` / `m_PkgLists` 的 priority 排包；没有设置文件时按 ZIP 顺序。
+- `UnpackAll.py` 接收 `.apk` 时逐个提取到临时目录、调用对应 pkg 解包器、
+  合并到同一个 `unpack/`；每个包的统计复制到 `unpack/_unpack_reports/`，
+  最后写聚合 `_unpack_report.json`。
+- 1.61.0 样本端到端结果：6 个包、162,086 个资源文件、26,900 张 PNG；
+  13 个立方体贴图仍是已知的“提取但不拼装”限制。`convert_textures.py` 的
+  fmt5 通道顺带修复了 `bytearray(generator)` 异常，两个 512×512/512×128 纹理已恢复。
+
 ## ★★ 国际版（Mini World CREATA）支持（✅ 2026-09-19 本轮完成）
 
 ### 版本与文件

@@ -31,12 +31,13 @@ in-house **"Rainbow" engine**. This project reverse-engineers that container for
 together with every texture encoding it uses, so the whole asset tree can be
 restored to plain files — and **21,000+ textures decoded to standard PNG**.
 
-Two format branches are supported and **auto-detected from the header version**:
+Three format branches are supported and **auto-detected from the header version**:
 
 | Branch | Index version | Layout | Textures recovered |
 |---|---|---|---|
 | Domestic 1.58.2 | `0x00025100` | LZ4-chunked data region + sorted path pairing | 21,303 PNG |
 | **International 1.7.x (CREATA)** | `0x000130BA` | Raw data region + per-path record index | 13,871 PNG |
+| **Domestic 1.61.x (Android APK)** | `0x00029CC2` | LZ4-chunked data region + per-path A/B record index | 26,900 PNG (1.61.0 sample) |
 
 **Windows / Linux / macOS** supported (Python 3.8+). No C++ compiler needed —
 Windows and Linux use the prebuilt Crunch decoders shipped in [`tools/`](tools/).
@@ -47,11 +48,14 @@ Windows and Linux use the prebuilt Crunch decoders shipped in [`tools/`](tools/)
 ## Repository Layout
 
 - [`UnpackAll.py`](UnpackAll.py) — **one-shot script**: detects the version and runs
-  unpack + full texture conversion, output to `unpack/`
+  unpack + full texture conversion, output to `unpack/`; it also accepts an APK
+  and merges every embedded `assets/*.pkg` in loader-priority order
+- [`apk_support.py`](apk_support.py) — APK member discovery, `game_setting.json`
+  priority ordering, and safe package extraction
 - [`unpack_pkg_intl.py`](unpack_pkg_intl.py) + [`pkg_intl.py`](pkg_intl.py) —
   **international** (1.7.x) unpacker and index-parsing library
-- [`unpack_common_res.py`](unpack_common_res.py) — **domestic** (1.58.2) unpacker:
-  container, LZ4 chunk stream, file index and path table
+- [`unpack_common_res.py`](unpack_common_res.py) — **domestic** unpacker for
+  1.58.2 and 1.61.x: container, LZ4 chunk stream, file index and path table
 - [`convert_textures.py`](convert_textures.py) — ASTC / RGB family textures → PNG
 - [`convert_fmt65.py`](convert_fmt65.py) + [`tools/crn2rgba.cpp`](tools/crn2rgba.cpp) —
   Crunch (CRN) / ETC2A textures → PNG, via the prebuilt decoders in `tools/`
@@ -84,6 +88,11 @@ pip install lz4 pillow astc_encoder_py
 
 python UnpackAll.py "path/to/common_res.pkg"        # Windows
 python3 UnpackAll.py "path/to/common_res.pkg"       # Linux / macOS
+
+# Or point it at the complete APK: all supported assets/*.pkg are extracted
+# and merged into one unpack/ tree (game_script32 is skipped when the 64-bit
+# game_script.pkg is present).
+python3 UnpackAll.py "path/to/miniworld.apk"
 ```
 
 One command does everything: **picks the unpacker by header version** → unpacks →
@@ -113,6 +122,9 @@ pip install lz4 pillow astc_encoder_py
 # 1. Unpack the container
 #    Domestic 1.58.2 (about 3-5 minutes, ~2.6 GB output)
 python3 unpack_common_res.py "迷你世界_1.58.2/assets/common_res.pkg" common_res_unpacked
+
+#    Domestic 1.61.x (ver 0x29CC2; same unpacker handles it automatically)
+python3 unpack_common_res.py "miniworld/assets/common_res.pkg" common_res_unpacked
 
 #    International 1.7.x (a 667 MB package takes ~5 seconds, ~870 MB output)
 python3 unpack_pkg_intl.py "Mini+World_+CREATA_1.7.15_APKPure/assets/common_res.pkg" unpack
@@ -167,15 +179,22 @@ All three build their inputs synthetically (temp `.pkg` files, a synthetic ETC2A
   equal `N + M`, and the `../script/`-sort rule does not apply); the unpacker now
   **refuses them with an explicit error** instead of silently writing a wrong tree.
   Cracking those three is open work.
+- **Supported packages (domestic 1.61.x / `0x00029CC2`)**: the new path table
+  stores the record index after each path (`[L][path][pad][A]`; bit31 selects a
+  B record). All six real packages from the 1.61.0 sample APK parse and extract:
+  `first_res`, `material_ogles2`, `game_script`, `material_ogles3`, `core_res`
+  and `common_res`. The APK mode skips the duplicate 32-bit
+  `game_script32.pkg` when the 64-bit package is present.
 - **Supported packages (international 1.7.x)**: `common_res.pkg` / `game_res.pkg` /
   `script_res.pkg` / `material_ogles2.pkg` / `material_ogles3.pkg` /
   `first_res.pkg` / `game_language.pkg` — **all 8 packages verified**. The
   `remote_res.pkg` structure parses too, but its records all point at offset 16
   (content is downloaded from the server on demand), so extraction yields the same
   placeholder blob.
-- **The two branches are not interchangeable**: domestic uses
-  `unpack_common_res.py`, international uses `unpack_pkg_intl.py`
-  (`UnpackAll.py` dispatches automatically by version number).
+- **The three branches are not interchangeable**: domestic 1.58.2 and 1.61.x
+  share `unpack_common_res.py` internally (the version selects the index
+  parser), international uses `unpack_pkg_intl.py`; `UnpackAll.py` dispatches
+  automatically by version number.
 
 ## Format Summary
 
@@ -234,6 +253,30 @@ All three build their inputs synthetically (temp `.pkg` files, a synthetic ETC2A
   `_containers/manifest.json` (`groups` + `placeholders`, each with `group_id` and
   the server-side `H1` md5).
 
+### Domestic 1.61.x (ver `0x00029CC2`)
+
+This is the branch used by the 1.61.0 Android APK. It keeps the same 44-byte A
+records and 12-byte B records, but the path table and chunk table changed:
+
+```
+[16B header]  u32 ver=0x00029CC2 | u32 17 | u32 index_offset | u32 index_size
+[data region] LZ4 chunk stream; stream coordinate X (file offset = X - 16)
+[index region] single LZ4 block:
+    u32 N; N * [16B md5][u32 X][u32 Y][16B H2][u32 Z]     (44B A records)
+    u32 M; M * [u32 X][u32 Y][u32 Z]                       (12B B records)
+    u32 C; C * [u32 L][path][pad4][u32 A]                  (A AFTER path)
+    u32 chunk_count; chunk_count * [u32 usize][u32 zsize]
+```
+
+- The path's `A` is the **direct record index**. Clear bit31 selects an A
+  record; set bit31 selects a B record and the low 31 bits are its index.
+- A records carry a content MD5; B records do not. `Y == 0` A records are the
+  same server-side placeholders as the 1.58 branch and are deduplicated into
+  `_containers/`.
+- `UnpackAll.py` accepts an APK directly. It reads `assets/game_setting.json`,
+  processes packages by priority, skips `game_script32.pkg` when
+  `game_script.pkg` exists, and writes one merged `unpack/` tree.
+
 ### Textures
 
 The format enum matches **Unity's TextureFormat** (1=Alpha8, 3=RGB24, 4=RGBA32,
@@ -262,12 +305,17 @@ needs a local compiler:
 |---|---|---|
 | Textures → PNG | 21,303 (domestic) | all converted (13 cubemaps extracted but not assembled) |
 | Textures → PNG | 13,871 (international) | all converted (8 cubemaps extracted but not assembled) |
+| Textures → PNG | 26,900 (domestic 1.61.0 APK) | all converted; 13 cubemaps extracted but not assembled |
 | Audio `.ogg` | 3,227 (domestic) / 2,719 (international) | natively readable |
 | Configs `.json` / `.xml` / `.csv` | 1,500+ / 565 | natively readable |
 | Bootstrap Lua scripts | 1,346 (domestic) | plain text |
 | Integrity | — | every record MD5 verified (100%), 0 errors |
 | Content sniffing | 47,374 (domestic) | extension ↔ magic, 0 mismatches |
 | Server-side placeholders | 58,180 paths → 3,797 blobs (domestic) | content not shipped in the package |
+
+The 1.61.0 sample APK (6 package members; `game_script32` skipped) produced
+162,086 resource files and 26,900 PNGs. All A-record MD5s passed, and the
+61,356 common_res placeholder paths were verified as 3,903 deduplicated groups.
 
 The international `common_res.pkg` (667 MB) unpacks in **4.6 s** (~132 MB/s):
 33,283 files written, MD5 **33,283/33,283** passing.
