@@ -37,7 +37,7 @@ Three format branches are supported and **auto-detected from the header version*
 |---|---|---|---|
 | Domestic 1.58.2 | `0x00025100` | LZ4-chunked data region + sorted path pairing | 21,303 PNG |
 | **International 1.7.x (CREATA)** | `0x000130BA` | Raw data region + per-path record index | 13,871 PNG |
-| **Domestic 1.61.x (Android APK)** | `0x00029CC2` | LZ4-chunked data region + per-path A/B record index | 26,900 PNG (1.61.0 sample) |
+| **Domestic 1.61.x (Android APK)** | `0x00029CC2` | LZ4-chunked data region + per-path A/B record index | 26,887 PNG + 13 cubemaps (1.61.0 sample) |
 
 **Windows / Linux / macOS** supported (Python 3.8+). No C++ compiler needed —
 Windows and Linux use the prebuilt Crunch decoders shipped in [`tools/`](tools/).
@@ -305,7 +305,7 @@ needs a local compiler:
 |---|---|---|
 | Textures → PNG | 21,303 (domestic) | all converted (13 cubemaps extracted but not assembled) |
 | Textures → PNG | 13,871 (international) | all converted (8 cubemaps extracted but not assembled) |
-| Textures → PNG | 26,900 (domestic 1.61.0 APK) | all converted; 13 cubemaps extracted but not assembled |
+| Textures → PNG | 26,887 standard PNG + 13 cubemap containers (domestic 1.61.0 APK) | all decoded; cubemaps extracted but not assembled |
 | Audio `.ogg` | 3,227 (domestic) / 2,719 (international) | natively readable |
 | Configs `.json` / `.xml` / `.csv` | 1,500+ / 565 | natively readable |
 | Bootstrap Lua scripts | 1,346 (domestic) | plain text |
@@ -314,7 +314,7 @@ needs a local compiler:
 | Server-side placeholders | 58,180 paths → 3,797 blobs (domestic) | content not shipped in the package |
 
 The 1.61.0 sample APK (6 package members; `game_script32` skipped) produced
-162,086 resource files and 26,900 PNGs. All A-record MD5s passed, and the
+162,086 resource files, 26,887 standard PNGs and 13 cubemap containers. All A-record MD5s passed, and the
 61,356 common_res placeholder paths were verified as 3,903 deduplicated groups.
 
 The international `common_res.pkg` (667 MB) unpacks in **4.6 s** (~132 MB/s):

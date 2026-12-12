@@ -269,7 +269,7 @@ Linux 用 `crn2rgba_linux_{x64,arm64}`（zig 交叉编译的 musl 静态二进�
 - `UnpackAll.py` 接收 `.apk` 时逐个提取到临时目录、调用对应 pkg 解包器、
   合并到同一个 `unpack/`；每个包的统计复制到 `unpack/_unpack_reports/`，
   最后写聚合 `_unpack_report.json`。
-- 1.61.0 样本端到端结果：6 个包、162,086 个资源文件、26,900 张 PNG；
+- 1.61.0 样本端到端结果：6 个包、162,086 个资源文件、26,887 张标准 PNG；
   13 个立方体贴图仍是已知的“提取但不拼装”限制。`convert_textures.py` 的
   fmt5 通道顺带修复了 `bytearray(generator)` 异常，两个 512×512/512×128 纹理已恢复。
 
